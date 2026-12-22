@@ -1,5 +1,7 @@
 import random
 
+import pytest
+
 import spots
 
 
@@ -72,3 +74,44 @@ def test_amounts():
     assert spots.number("-3", above_zero=False) == -3
     for bad in ("", "0", "-3", "abc", "inf", "nan"):
         assert spots.number(bad) is None
+
+
+def test_suggested_ante_keeps_a_hand_within_3_percent():
+    assert spots.suggested_ante(41.67, 0.25) == 0.25
+    assert spots.suggested_ante(1000, 0.25) == 6  # 1000 * 3% / 5
+    assert spots.suggested_ante(999, 1) == 5  # rounded down to the chip
+    assert spots.suggested_ante(5, 0.25) == 0.25  # never below one chip
+    assert spots.bank_needed(0.25) == 41.67
+
+
+def test_bank_warnings():
+    assert spots.bank_warnings(42, 0.25, 4.2) == []
+    assert "3% needs $41.67" in spots.bank_warnings(35, 0.25, 4)[0]
+    low, one_hand = spots.bank_warnings(5.48, 0.25, 0.55)
+    assert "Bank below $30.00" in low and "one full hand" in one_hand
+
+
+def test_bank_follows_the_sessions():
+    _, spot = make(1000)
+    spots.apply_setup(spot, 30, 0.25, 50.0, 10, 0.25)
+    assert spots.bank(spot) == 30 and spots.goal(spot)[0] == 15
+    spots.add_session(spot, 5)
+    assert spots.bank(spot) == 35
+
+
+def test_video_poker_spots_keep_their_own_hands_and_sizes():
+    data = {"active": None, "spots": []}
+    holdem = spots.add_spot(data, "H", 100)
+    video = spots.add_spot(data, "V", 100, game="video")
+    rows = [hand("a", "+1"), hand("b", "-2", video["id"], mode="video"),
+            hand("c", "+4", video["id"], mode="video")]
+    assert spots.profit_of(spots.spot_hands(holdem, rows)) == 1
+    assert spots.profit_of(spots.spot_hands(video, rows)) == 2
+    # a round is one bet, with a $0.10 minimum
+    assert spots.suggested_ante(41.67, 0.1, "video") == 1.2
+    assert spots.suggested_ante(1, 0.1, "video") == 0.1
+    assert spots.hand_risk(0.1, "video") == 0.1
+    assert spots.bank_warnings(100, 0.1, 10, "video") == []
+    assert spots.house_edge({"game": "video", "paytable": "Jacks or Better"}) \
+        == pytest.approx(0.0046)
+    assert spots.house_edge({"game": "holdem"}) == 0.0204

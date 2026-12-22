@@ -85,3 +85,27 @@ def test_fold_rule():
 def test_river_odds_are_exact_and_nuts_never_lose():
     o = poker.odds(hand("As Ks"), hand("Qs Js Ts 2d 3c"))
     assert o.exact and o.win == 1
+
+
+def cards(text):
+    return [poker.card(t) for t in text.split()]
+
+
+def test_plan_bets_made_hands_that_use_your_cards():
+    assert poker.plan_bet(cards("As 7d"), cards("Ah 9c 2s"))[0]
+    assert not poker.plan_bet(cards("As Kd"), cards("7h 9c 2s"))[0]
+    assert not poker.plan_bet(cards("As Kd"), cards("7h 7c 2s"))[0]  # board pair
+    assert poker.plan_bet(cards("As 2d"), cards("7h 7c 2s"))[0]  # two pair
+
+
+def test_plan_bets_draws_better_than_even_after_the_flop():
+    big = cards("Jh Th"), cards("9h 8h 2c")  # open straight flush draw
+    assert poker.draw_chance(*big) > 0.5 and poker.plan_bet(*big)[0]
+    assert not poker.plan_bet(cards("Ah 3h"), cards("9h 8h Kc"))[0]  # flush only
+
+
+def test_describe_names_the_ranks():
+    assert poker.describe(cards("Ks Kd 4h 4c 9s")) == "Two pair, Kings and 4s"
+    assert poker.describe(cards("Ah 2d 3h 4c 5s")) == "Straight to the 5"
+    assert poker.describe(cards("7s 7d 7h 2c 2s Ad Kd")) == "Full house, 7s over 2s"
+    assert poker.describe(cards("As Ks Qs Js Ts")) == "Royal flush"

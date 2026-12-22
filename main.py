@@ -1,6 +1,7 @@
 """Tholdem: a guided Texas Hold'em Bonus trainer."""
 
 import random
+import threading
 
 import flet as ft
 
@@ -8,6 +9,8 @@ import felt
 import gamelog
 import poker
 import spots
+import videopoker
+import vpview
 from screens import Screens
 from felt import SUIT_SYMBOLS, TEXT, card_view
 from poker import MIN_ANTE, money
@@ -135,20 +138,25 @@ def advise(hole, shown_board, stage):
     ), odds
 
 
-def figures(odds):
-    return (
-        f"Win {odds.win:.0%}  ·  Tie {odds.tie:.0%}  ·  Lose {odds.loss:.0%}"
-        + ("" if odds.exact else "  (estimate)")
-    )
+def plan_note(advised, hole, board, stage):
+    """Says when your playing plan would do otherwise after the flop."""
+    if stage == "preflop":
+        return ""
+    bet, why = poker.plan_bet(hole, board)
+    if bet == advised:
+        return ""
+    return f"Your plan would {'bet' if bet else 'check'}: {why}"
 
 
-def button(label, handler, primary=False):
+def button(label, handler, primary=False, color=None):
+    """color fills the button: green to bet on, red to stay out."""
+    fill = color or (TEXT if primary else None)
     style = (
-        ft.ButtonStyle(bgcolor=TEXT, color="black")
-        if primary
+        ft.ButtonStyle(bgcolor=fill, color="black")
+        if fill
         else ft.ButtonStyle(color="white")
     )
-    kind = ft.Button if primary else ft.OutlinedButton
+    kind = ft.Button if fill else ft.OutlinedButton
     return kind(content=label, on_click=lambda _: handler(), style=style)
 
 
@@ -156,9 +164,32 @@ def centered(*controls):
     return ft.Row(list(controls), alignment=ft.MainAxisAlignment.CENTER, wrap=True)
 
 
+def showdown(hole, dealer, board, net, folded=False):
+    """(title, detail) saying who won the hand and with what."""
+    mine = poker.describe(hole + board) if len(hole + board) >= 5 else ""
+    theirs = (poker.describe(dealer + board)
+              if len(dealer) == 2 and len(board) == 5 else "")
+    if folded:
+        return "You folded", ""
+    if net > 0:
+        title = "You win" + (f" with {mine}" if mine else "")
+    elif net < 0:
+        title = "Dealer wins" + (f" with {theirs}" if theirs else "")
+    else:
+        title = "Push" + (f": both have {mine}" if theirs else "")
+    names = [f"You: {mine}" if mine else "",
+             f"Dealer: {theirs}" if theirs else ""]
+    detail = "   ·   ".join(filter(None, names))
+    if theirs and net and (poker.evaluate(hole + board)[0]
+                           == poker.evaluate(dealer + board)[0]):
+        detail += "\nSame kind of hand: the higher cards win."
+    return title, detail
+
+
 def table_view(page, chips):
     """Enter the cards you see at a real table and get advice for them."""
-    hand = TableHand(0)
+    active = spots.get(spots.load(), spots.load()["active"])
+    hand = TableHand(active.get("ante", 0) if active else 0)
     body = ft.Column(spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
     # Names used by advise() for the three decision points.
     streets = {"hole": "preflop", "flop": "flop", "turn": "turn"}
@@ -198,6 +229,7 @@ def table_view(page, chips):
         if hand.started and not hand.done:
             log_hand()
         hand.clear()
+        video.leave()
 
     def add_to_ante():
         ante = poker.add_chip(hand.ante, chips["selected"])
@@ -205,31 +237,8 @@ def table_view(page, chips):
             hand.set_ante(ante)
 
     def picker():
-        def cell(c):
-            used = c in hand.cards
-
-            return ft.Container(
-                width=27, height=42, border_radius=4,
-                bgcolor="white", opacity=0.2 if used else 1,
-                alignment=ft.Alignment.CENTER,
-                on_click=None if used else lambda _: then_render(hand.add_card)(c),
-                content=ft.Text(
-                    f"{felt.rank_text(c)}\n{SUIT_SYMBOLS[poker.suit_of(c)]}",
-                    size=13, text_align=ft.TextAlign.CENTER,
-                    weight=ft.FontWeight.BOLD, color=felt.suit_color(c),
-                ),
-            )
-
-        return ft.Column(
-            [
-                ft.Row(
-                    [cell(r * 4 + suit) for r in range(12, -1, -1)],
-                    tight=True, spacing=2,
-                )
-                for suit in range(4)
-            ],
-            tight=True, spacing=3,
-        )
+        return felt.card_picker(
+            hand.cards, lambda c: then_render(hand.add_card)(c))
 
     screen = None  # a function drawing a spot screen, or None for the table
 
@@ -238,7 +247,12 @@ def table_view(page, chips):
         screen = next_screen
         render()
 
-    screens = Screens(page, show, lambda: clear())
+    screens = Screens(page, show, lambda: clear(), lambda ante: set_bet(ante))
+    video = vpview.VideoTable(page, screens, lambda: render(), chips)
+
+    def set_bet(ante):
+        hand.set_ante(ante)
+        video.set_bet(ante)
 
     def render():
         data = spots.load()
@@ -250,6 +264,11 @@ def table_view(page, chips):
         )
         if draw:
             body.controls = draw()
+            page.update()
+            return
+
+        if spot.get("game") == "video":
+            body.controls = video.controls(spot)
             page.update()
             return
 
@@ -265,34 +284,45 @@ def table_view(page, chips):
 
         if hand.done:
             r = hand.result
-            title = (
-                "You folded" if hand.folded
-                else "You win" if r.net > 0
-                else "Dealer wins" if r.net < 0
-                else "Push"
-            )
-            message = felt.message_bar(f"{title}  ({money(r.net, True)})")
+            title, detail = showdown(hand.hole, hand.dealer, hand.board,
+                                     r.net, hand.folded)
+            if not hand.dealer and not hand.folded:
+                detail += ("\nNext time, tap the dealer's cards instead of "
+                           "I won / I lost to see their hand.")
+                detail = detail.strip()
+            message = felt.message_bar(
+                f"{title}  ({money(r.net, True)})", detail,
+                felt.result_color(r.net))
         elif ready:
-            advised, headline, _, odds = advise(
+            advised, headline, why, odds = advise(
                 hand.hole, hand.board, streets[hand.stage]
             )
-            message = felt.message_bar(f"Suggested: {headline}", figures(odds))
+            suggest = felt.WIN if advised else felt.LOSS
+            message = felt.message_bar(
+                f"Suggested: {headline}", why, suggest, odds,
+                plan_note(advised, hand.hole, hand.board, streets[hand.stage]))
             bet_spot = bet_spots[hand.stage]
             taps[bet_spot] = then_render(lambda: hand.decide(True, advised))
             amount = hand.ante * (2 if bet_spot == "flop" else 1)
             actions.append(centered(
                 button(
                     "I folded" if hand.stage == "hole" else "I checked",
-                    then_render(lambda: hand.decide(False, advised)), not advised,
+                    then_render(lambda: hand.decide(False, advised)),
+                    color=None if advised else felt.LOSS,
                 ),
                 button(
                     f"I bet {bet_spot.title()} {money(amount)}",
-                    then_render(lambda: hand.decide(True, advised)), advised,
+                    then_render(lambda: hand.decide(True, advised)),
+                    color=felt.WIN if advised else None,
                 ),
             ))
         else:
+            planned = spot.get("ante")
+            chasing = not hand.started and planned and hand.ante > planned
             message = felt.message_bar(
-                prompts[hand.stage] if betting else PLACE_ANTE
+                prompts[hand.stage] if betting else PLACE_ANTE,
+                f"Above the planned Ante of {money(planned)}. Don't raise it "
+                "to win back losses." if chasing else "",
             )
             if hand.stage == "dealer" and not hand.dealer:
                 actions.append(centered(*[
@@ -333,6 +363,8 @@ def table_view(page, chips):
 
 
 def main(page: ft.Page):
+    # Build the video poker draw lists now so the first hand is not slow.
+    threading.Thread(target=videopoker.warm_up, daemon=True).start()
     page.title = "Tholdem"
     page.bgcolor = felt.BACKGROUND
     page.theme_mode = ft.ThemeMode.DARK
@@ -357,7 +389,7 @@ def main(page: ft.Page):
             advice = advise(game.hole, board, game.stage)
         render()
 
-    def action(label, handler, primary=False):
+    def action(label, handler, primary=False, color=None):
         # A second click on a button from an earlier street is ignored.
         stage = game.stage
 
@@ -366,7 +398,7 @@ def main(page: ft.Page):
                 handler()
                 refresh()
 
-        return button(label, clicked, primary)
+        return button(label, clicked, primary, color)
 
     def pick_chip(value):
         chips["selected"] = value
@@ -390,19 +422,16 @@ def main(page: ft.Page):
 
     def outcome():
         r = game.result
-        title = (
-            "You folded" if game.folded
-            else "You win" if r.net > 0
-            else "Dealer wins" if r.net < 0
-            else "Push"
-        )
+        title, names = showdown(game.hole, game.dealer, game.board, r.net,
+                                game.folded)
         parts = [
             f"{name.title()} "
             + (money(getattr(r, name), True) if getattr(r, name) else "push")
             for name in felt.BETS
             if game.bets[name]
         ]
-        return f"{title}  ({money(r.net, True)})", "  ·  ".join(parts)
+        detail = "\n".join(filter(None, [names, "  ·  ".join(parts)]))
+        return f"{title}  ({money(r.net, True)})", detail
 
     def render():
         stage = game.stage
@@ -434,9 +463,8 @@ def main(page: ft.Page):
                            action("Deal", game.deal, True)]
         elif stage == "done":
             title, detail = outcome()
-            names = (f"You: {poker.hand_name(game.hole + game.board)}   ·   "
-                     f"Dealer: {poker.hand_name(game.dealer + game.board)}")
-            message = felt.message_bar(title, f"{detail}\n{names}")
+            message = felt.message_bar(title, detail,
+                                       felt.result_color(game.result.net))
 
             def next_hand():
                 game.stage = "bet"
@@ -451,15 +479,17 @@ def main(page: ft.Page):
             def bet():
                 game.act(True, advised)
 
+            color, odds, note = TEXT, None, ""
             if show_guide:
-                title, detail = f"Suggested: {advice[1]}", (
-                    f"{advice[2]}\n{figures(advice[3])}"
-                )
+                title, detail, odds = f"Suggested: {advice[1]}", advice[2], advice[3]
+                color = felt.WIN if advised else felt.LOSS
+                note = plan_note(advised, game.hole,
+                                 game.board[: BOARD_SHOWN[stage]], stage)
             else:
                 title, detail = f"Your move: {spot} bet?", ""
             if game.feedback:
                 detail = f"{game.feedback}\n{detail}".strip()
-            message = felt.message_bar(title, detail)
+            message = felt.message_bar(title, detail, color, odds, note)
 
             def tap_spot():
                 if game.stage == stage:
@@ -469,8 +499,10 @@ def main(page: ft.Page):
             taps[spot] = tap_spot
             actions = [
                 action("Fold" if stage == "preflop" else "Check",
-                       lambda: game.act(False, advised), hint is False),
-                action(f"{spot.title()} bet {money(amount)}", bet, hint is True),
+                       lambda: game.act(False, advised),
+                       color=felt.LOSS if hint is False else None),
+                action(f"{spot.title()} bet {money(amount)}", bet,
+                       color=felt.WIN if hint else None),
             ]
 
         status = f"Chips {money(game.chips)}"

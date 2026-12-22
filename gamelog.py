@@ -92,3 +92,30 @@ def remove(hand_id, path=None):
     kept = [r for r in rows if r["id"] != hand_id]
     if len(kept) != len(rows):
         _write(kept, path)
+
+
+def record_video(hand, note=""):
+    """One video poker hand. player holds the five cards dealt, flop the five
+    after the draw, ante the bet; flop_choice and flop_suggested are the cards
+    held and the cards the app said to hold."""
+    row = dict.fromkeys(FIELDS, "")
+    dealt = hand.dealt
+    held = lambda positions: cards_text([dealt[i] for i in sorted(positions)]) or "none"
+    row.update(
+        id=hand.id, mode="video", note=note or hand.table,
+        time=datetime.now().isoformat(sep=" ", timespec="seconds"),
+        player=cards_text(dealt), flop=cards_text(hand.final),
+        ante=poker.money(hand.bet),
+    )
+    if hand.stage != "deal" and len(dealt) == 5:
+        row["flop_choice"] = held(hand.held) if hand.done else ""
+        if hand.suggested is not None:
+            row["flop_suggested"] = held(hand.suggested)
+    if hand.done:
+        name, mult, net = hand.result
+        row["result"] = "win" if net > 0 else "loss" if net < 0 else "push"
+        row["net"] = poker.money(net, True)
+        row["note"] = f"{hand.table}: {name or 'no win'}"
+    else:
+        row["result"] = "not recorded"
+    return row

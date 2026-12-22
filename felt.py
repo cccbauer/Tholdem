@@ -10,11 +10,14 @@ TEXT = "#e6ff8f"
 ZONE, ZONE_EDGE, ZONE_LABEL = "#3e7570", "#1d4542", "#285350"
 PANEL = "#26524d"
 IDLE = "#5a9a90"
+# One set of colours for results and popups, everywhere.
+WIN, LOSS, DIM = "#7ee787", "#ff8a80", "#d5e8e2"
 SUIT_SYMBOLS = "♠♥♦♣"
 BETS = ("ante", "flop", "turn", "river")
 
 # value -> (ring colour, centre colour)
 CHIPS = {
+    0.1: ("#3a8fb7", "#1f607f"),
     0.25: ("#7fb069", "#5d9447"),
     1: ("#4a5263", "#2f3541"),
     5: ("#a32a2a", "#6e1a1a"),
@@ -33,8 +36,12 @@ def rank_text(card):
     return poker.RANKS[poker.rank_of(card)].replace("T", "10")
 
 
-def card_view(card=None):
-    """A face-up card, or the back of one when card is None."""
+HOLDEM_CHIPS = (0.25, 1, 5, 25, 100, 500, 1000)
+
+
+def card_view(card=None, outline=None):
+    """A face-up card, or the back of one when card is None. outline adds a
+    coloured edge, to mark a card."""
     if card is None:
         return ft.Container(
             width=56, height=80, border_radius=7, bgcolor="#8e1f2f",
@@ -44,6 +51,7 @@ def card_view(card=None):
     color = suit_color(card)
     return ft.Container(
         width=56, height=80, border_radius=7, bgcolor="white",
+        border=ft.Border.all(4, outline) if outline else None,
         alignment=ft.Alignment.CENTER,
         content=ft.Column(
             [
@@ -79,11 +87,34 @@ def header():
                    weight=ft.FontWeight.BOLD)
 
 
-def message_bar(title, detail=""):
-    lines = [ft.Text(title, size=16, color=TEXT, weight=ft.FontWeight.BOLD,
+def result_color(net):
+    return WIN if net > 0 else LOSS if net < 0 else TEXT
+
+
+def odds_line(odds):
+    """Win in green, lose in red."""
+    def span(value, color):
+        return ft.TextSpan(value, ft.TextStyle(color=color))
+
+    return ft.Text(
+        spans=[span(f"Win {odds.win:.0%}", WIN),
+               span(f"  ·  Tie {odds.tie:.0%}  ·  ", DIM),
+               span(f"Lose {odds.loss:.0%}", LOSS),
+               span("" if odds.exact else "  (estimate)", DIM)],
+        size=15, weight=ft.FontWeight.BOLD, text_align=ft.TextAlign.CENTER,
+    )
+
+
+def message_bar(title, detail="", color=TEXT, odds=None, note=""):
+    lines = [ft.Text(title, size=16, color=color, weight=ft.FontWeight.BOLD,
                      text_align=ft.TextAlign.CENTER)]
     if detail:
-        lines.append(ft.Text(detail, size=12, color="#d5e8e2",
+        lines.append(ft.Text(detail, size=12, color=DIM,
+                             text_align=ft.TextAlign.CENTER))
+    if odds:
+        lines.append(odds_line(odds))
+    if note:
+        lines.append(ft.Text(note, size=12, color=TEXT,
                              text_align=ft.TextAlign.CENTER))
     return ft.Container(
         width=406, bgcolor=PANEL, padding=8, alignment=ft.Alignment.CENTER,
@@ -152,18 +183,41 @@ def chip(value, selected, on_tap):
         content=ft.Container(
             shape=ft.BoxShape.CIRCLE, bgcolor=centre,
             alignment=ft.Alignment.CENTER,
-            content=ft.Text(f"{value:g}", size=12, color="white",
+            content=ft.Text(f"{value:.2f}" if value < 1 else f"{value:g}", size=12, color="white",
                             weight=ft.FontWeight.BOLD),
         ),
     )
 
 
-def chip_row(selected, on_tap):
+def chip_row(selected, on_tap, values=None):
     """on_tap is None once the Ante can no longer be changed."""
     return ft.Container(
         opacity=1 if on_tap else 0.35, padding=6,
         content=ft.Row(
-            [chip(v, v == selected, on_tap) for v in CHIPS],
+            [chip(v, v == selected, on_tap) for v in (values or HOLDEM_CHIPS)],
             alignment=ft.MainAxisAlignment.CENTER, spacing=6,
         ),
+    )
+
+
+def card_picker(used, on_pick):
+    """All 52 cards to tap, four rows of thirteen. Cards in used are greyed."""
+    def cell(c):
+        taken = c in used
+        return ft.Container(
+            width=27, height=42, border_radius=4,
+            bgcolor="white", opacity=0.2 if taken else 1,
+            alignment=ft.Alignment.CENTER,
+            on_click=None if taken else lambda _: on_pick(c),
+            content=ft.Text(
+                f"{rank_text(c)}\n{SUIT_SYMBOLS[poker.suit_of(c)]}",
+                size=13, text_align=ft.TextAlign.CENTER,
+                weight=ft.FontWeight.BOLD, color=suit_color(c),
+            ),
+        )
+
+    return ft.Column(
+        [ft.Row([cell(r * 4 + suit) for r in range(12, -1, -1)],
+                tight=True, spacing=2) for suit in range(4)],
+        tight=True, spacing=3,
     )

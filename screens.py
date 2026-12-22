@@ -8,8 +8,9 @@ import flet as ft
 import felt
 import gamelog
 import spots
+import videopoker
 
-GREEN, RED, DIM = "#7ee787", "#ff8a80", "#d5e8e2"
+GREEN, RED, DIM = felt.WIN, felt.LOSS, felt.DIM
 
 
 def color_of(value):
@@ -55,13 +56,16 @@ def field(label, value="", width=280):
 
 class Screens:
     """show(screen) swaps the view; screen is a function returning controls,
-    or None to go back to the table. leave_hand() puts away the current hand."""
+    or None to go back to the table. leave_hand() puts away the current hand
+    and set_ante() puts the setup's Ante on the table."""
 
-    def __init__(self, page, show, leave_hand):
+    def __init__(self, page, show, leave_hand, set_ante):
         self.page = page
         self.show = show
         self.leave_hand = leave_hand
+        self.set_ante = set_ante
         self.goal_shown = set()  # (spot, session number) already congratulated
+        self.hands_shown = set()  # same, for "all hands played"
 
     def top(self, title, back):
         return ft.Row(
@@ -77,14 +81,20 @@ class Screens:
         live = spots.profit_of(open_rows)
         current = spots.current_capital(spot, rows)
         total = round(current - spot["capital"], 2)
+        start = spots.bank_before_session(spot)  # this session's starting bank
         wins, losses, eff = spots.efficiency(spot)
         hands = spots.hand_stats(spots.spot_hands(spot, rows))
         limit, target = spots.goal(spot)
+        planned = spot.get("hands")
+        plan = (f"{len(open_rows)} of {planned} hands" if planned
+                else f"{len(open_rows)} hands")
         alert = []
         if open_rows and limit and live <= -limit:
             alert = [text("STOP LOSS reached. Kick out.", 15, RED, True)]
         elif open_rows and target and live >= target:
             alert = [text("GOAL reached. Kick out.", 15, GREEN, True)]
+        elif planned and len(open_rows) >= planned:
+            alert = [text(f"{planned} hands played. Kick out.", 15, felt.TEXT, True)]
         return panel(
             ft.Row(
                 [text(f"{spot['name']}  ·  Capital {spots.usd(current)}",
@@ -92,13 +102,16 @@ class Screens:
                  button("SPOTS", lambda: self.show(self.spot_list()))],
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             ),
-            text(f"P/L {spots.usd(total, True)} "
+            text(f"P/L {spots.usd(live, True)} "
+                 f"({spots.pct(live / start * 100 if start else 0)})",
+                 14, color_of(live), True),
+            text(f"Total since start {spots.usd(total, True)} "
                  f"({spots.pct(total / spot['capital'] * 100)})",
-                 14, color_of(total), True),
+                 11, color_of(total)),
             text(f"EFF {'–' if eff is None else f'{eff:.0f}%'}  "
                  f"sessions W:{wins} L:{losses}   ·   hands W:{hands['wins']} "
                  f"L:{hands['losses']} P:{hands['pushes']}", 12, felt.TEXT, True),
-            text(f"Session {spots.usd(live, True)}  ·  {len(open_rows)} hands  ·  "
+            text(f"{plan}  ·  "
                  f"max loss {spots.usd(limit)}  ·  goal {spots.usd(target)}",
                  11, DIM),
             *alert,
@@ -110,7 +123,8 @@ class Screens:
 
     # ── popups, as in Wheelsurfer ────────────────────────────────────
     def popup(self, title, color, lines, actions):
-        """actions: (label, background, handler). Every button closes it."""
+        """color tints the title and border: GREEN a win, RED a loss, TEXT
+        anything else. actions: (label, main, handler). Every button closes it."""
 
         def run(handler):
             def clicked(_):
@@ -121,19 +135,22 @@ class Screens:
             return clicked
 
         self.page.show_dialog(ft.AlertDialog(
-            modal=True, bgcolor="#1e1e1e",
+            modal=True, bgcolor=felt.BACKGROUND,
+            shape=ft.RoundedRectangleBorder(
+                radius=10, side=ft.BorderSide(2, color)),
             title=text(title, 18, color, True, text_align=ft.TextAlign.CENTER),
             content=ft.Column(
-                [ft.Divider(color="#444444"), *lines],
+                [ft.Divider(color=felt.IDLE), *lines],
                 tight=True,
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             actions=[
-                ft.Button(
+                (ft.Button if main else ft.OutlinedButton)(
                     content=label, on_click=run(handler),
-                    style=ft.ButtonStyle(bgcolor=background, color="white"),
+                    style=ft.ButtonStyle(bgcolor=felt.TEXT, color="black")
+                    if main else ft.ButtonStyle(color="white"),
                 )
-                for label, background, handler in actions
+                for label, main, handler in actions
             ],
             actions_alignment=ft.MainAxisAlignment.CENTER,
         ))
@@ -156,9 +173,9 @@ class Screens:
         hands = spots.open_hands(spot, gamelog.read())
         if not hands:
             return self.popup(
-                "KICK OUT", "#3498db",
+                "KICK OUT", felt.TEXT,
                 [text("No hands in this session yet.", 14)],
-                [("OK", "#555555", None)])
+                [("OK", True, None)])
 
         def end(saved):
             self.leave_hand()
@@ -169,16 +186,17 @@ class Screens:
 
         stats = spots.hand_stats(hands)
         self.popup(
-            f"SUMMARY  {spot['name']}", "#3498db",
+            f"SUMMARY  {spot['name']}",
+            felt.result_color(spots.profit_of(hands)),
             [
                 *self.session_figures(spot, hands)[2],
                 text(f"{len(hands)} hand{'' if len(hands) == 1 else 's'} this session"
                      f"  ·  W:{stats['wins']} "
-                     f"L:{stats['losses']} P:{stats['pushes']}", 11, "#b39ddb"),
+                     f"L:{stats['losses']} P:{stats['pushes']}", 11, DIM),
             ],
-            [("CANCEL", "#c0392b", None),
-             ("SKIP", "#555555", lambda: end(False)),
-             ("SAVE", "#27ae60", lambda: end(True))])
+            [("CANCEL", False, None),
+             ("SKIP", False, lambda: end(False)),
+             ("SAVE", True, lambda: end(True))])
 
     def check_limits(self):
         """Call after each scored hand: pops STOP LOSS or CONGRATULATIONS."""
@@ -203,35 +221,45 @@ class Screens:
                 self.show(self.spot_list())
 
             self.popup(
-                "STOP LOSS", "#ff4444",
+                "STOP LOSS", RED,
                 [
                     text(f"Session loss limit reached "
                          f"({spot['max_loss_pct']:g}% of bank, "
-                         f"{spots.usd(limit)}).", 13, "#ff4444"),
+                         f"{spots.usd(limit)}).", 13, RED),
                     *figures,
-                    text("Saved to history", 13, "#2ecc71"),
+                    text("Saved to history", 13, DIM),
                 ],
-                [("CLOSE LINEUP", "#c0392b", close)])
+                [("CLOSE LINEUP", True, close)])
             return
 
         key = (spot["id"], len(spot["sessions"]))
         if target and profit >= target and key not in self.goal_shown:
             self.goal_shown.add(key)
             self.popup(
-                "CONGRATULATIONS", "#2ecc71",
+                "CONGRATULATIONS", GREEN,
                 [
-                    text("Goal achieved!", 15, "#2ecc71", True),
+                    text("Goal achieved!", 15, GREEN, True),
                     text(f"Goal:  +{spots.usd(target)} "
                          f"(+{target / start * 100:.1f}%)", 14),
                     text(f"Current: {spots.pct(profit / start * 100)}", 14,
-                         "#2ecc71", True),
-                    text(f"Profit:  {spots.usd(profit)}", 20, "#2ecc71", True),
+                         GREEN, True),
+                    text(f"Profit:  {spots.usd(profit)}", 20, GREEN, True),
                     text("It's recommended to exit while ahead.", 12,
-                         "#f39c12", italic=True),
+                         felt.TEXT, italic=True),
                 ],
-                [("EXIT & SAVE", "#27ae60",
+                [("EXIT & SAVE", True,
                   lambda: self.kick_out(spot["id"])),
-                 ("CONTINUE", "#d68910", None)])
+                 ("CONTINUE", False, None)])
+            return
+
+        planned = spot.get("hands")
+        if planned and len(hands) >= planned and key not in self.hands_shown:
+            self.hands_shown.add(key)
+            self.popup(
+                f"{planned} HANDS PLAYED", felt.result_color(profit),
+                [text("You have played the planned hands.", 14), *figures],
+                [("KICK OUT", True, lambda: self.kick_out(spot["id"])),
+                 ("CONTINUE", False, None)])
 
     # ── spots ────────────────────────────────────────────────────────
     def spot_list(self, archived=False):
@@ -251,22 +279,16 @@ class Screens:
                 if spot["archived"] != archived:
                     continue
                 eff = spots.efficiency(spot)[2]
-                label = (f"{spot['name']}  |  "
+                label = (f"{spot['name']} ({spots.game_of(spot)['label']})  |  "
                          f"{spots.usd(spots.current_capital(spot, rows))}"
                          + ("" if eff is None else f"  |  EFF:{eff:.0f}%"))
-
-                def open_spot(spot_id=spot["id"]):
-                    self.leave_hand()
-                    fresh = spots.load()
-                    fresh["active"] = spot_id
-                    spots.save(fresh)
-                    self.show(None)
 
                 out.append(panel(
                     text(label, 14, GREEN if eff is None or eff >= 50 else RED,
                          True),
                     buttons(
-                        button("PLAY", open_spot, True),
+                        button("PLAY", lambda i=spot["id"]:
+                               self.show(self.setup(i)), True),
                         button("STATS", lambda i=spot["id"]:
                                self.show(self.dashboard(i))),
                         button("EDIT", lambda i=spot["id"]:
@@ -282,31 +304,35 @@ class Screens:
         return draw
 
     def spot_form(self, spot_id=None):
+        """Name and capital. A new spot goes on to the table setup."""
         data = spots.load()
         spot = spots.get(data, spot_id)
-        name = field("Spot name", spot["name"] if spot else "")
-        capital = field("Start capital ($)",
-                        f"{spot['capital']:g}" if spot else "")
-        limit = field("Max loss per session (% of capital)",
-                      f"{spot['max_loss_pct'] if spot else spots.DEFAULT_MAX_LOSS_PCT:g}")
+        name = field("Spot name", spot["name"] if spot else "", 406)
+        capital = field("Capital ($)", f"{spot['capital']:g}" if spot else "", 406)
         confirm = {"delete": False}
+        chosen = {"game": spot.get("game", "holdem") if spot else "holdem"}
+
+        def pick_game(game):
+            chosen["game"] = game
+            self.show(draw)
 
         def submit():
-            money, percent = spots.number(capital.value), spots.number(limit.value)
+            money = spots.number(capital.value)
             capital.error = None if money else "Enter an amount above 0"
-            limit.error = None if percent and percent <= 100 else "1 to 100"
-            if capital.error or limit.error:
+            if capital.error:
                 return self.show(draw)
             fresh = spots.load()
             title = (name.value or "").strip() or "My table"
             target = spots.get(fresh, spot_id)
             if target:
-                target.update(name=title, capital=money, max_loss_pct=percent)
-            else:
-                self.leave_hand()
-                spots.add_spot(fresh, title, money, percent)
+                target.update(name=title, capital=money)
+                spots.save(fresh)
+                return self.show(self.spot_list())
+            active = fresh["active"]
+            new = spots.add_spot(fresh, title, money, game=chosen["game"])
+            fresh["active"] = active  # it becomes active on OPEN LINEUP
             spots.save(fresh)
-            self.show(None)
+            self.show(self.setup(new["id"]))
 
         def archive():
             fresh = spots.load()
@@ -337,13 +363,227 @@ class Screens:
                     button("Tap again to delete" if confirm["delete"]
                            else "DELETE SPOT", delete),
                 )]
-            back = self.spot_list() if data["spots"] else None
             return [
-                self.top("EDIT SPOT" if spot else "NEW SPOT", back)
+                self.top("EDIT SPOT" if spot else "NEW SPOT", self.spot_list())
                 if data["spots"] else felt.header(),
-                name, capital, limit,
-                buttons(button("SAVE" if spot else "Start", submit, True)),
+                name, capital,
+                *([buttons(*[
+                    button(rules["label"], lambda g=game: pick_game(g),
+                           game == chosen["game"])
+                    for game, rules in spots.GAMES.items()])]
+                  if not spot else
+                  [text(f"Game: {spots.game_of(spot)['label']}", 12, DIM)]),
+                buttons(button("SAVE" if spot else "NEXT →", submit, True)),
                 *extra,
+            ]
+
+        return draw
+
+    # ── table setup, as in Wheelsurfer ───────────────────────────────
+    def setup(self, spot_id):
+        """Bank, base chip, max loss, planned hands and Ante, pre-filled with
+        the plan's suggestions. The two max loss fields are one amount."""
+        spot = spots.get(spots.load(), spot_id)
+        kind = spot.get("game", "holdem")
+        rules = spots.GAMES[kind]
+        rows = gamelog.read()
+        capital = spots.current_capital(spot, rows)
+        resume = bool(spots.open_hands(spot, rows))
+        if "hands" in spot:
+            table_bank = spots.bank(spot)
+        elif spot["sessions"] or resume:  # a spot from before there was a setup
+            table_bank = spots.bank_before_session(spot)
+        else:
+            table_bank = round(spot["capital"] * spots.BANK_SHARE, 2)
+        cap_pct = spot.get("max_loss_cap") or (
+            table_bank * spots.STOP_LOSS_PCT / capital if capital > 0 else 0)
+
+        def bank_share(of_capital):
+            return capital * of_capital / table_bank if table_bank > 0 else 0
+
+        state = {
+            "bank": table_bank,
+            "base": spot.get("base_chip", rules["chips"][0]),
+            "table": spot.get("paytable", "Jacks or Better"),
+            "hands": spot.get("hands", spots.DEFAULT_HANDS),
+            "pct": bank_share(cap_pct),  # max loss, % of bank
+            "ante": 0,
+        }
+
+        def show_number(value):
+            return f"{round(value, 4):g}"
+
+        def amount_field(value, color, on_change):
+            return ft.TextField(
+                value=value, width=406, height=45, color="black",
+                cursor_color="black", filled=True, bgcolor=color,
+                fill_color=color, keyboard_type=ft.KeyboardType.TEXT,
+                on_change=on_change)
+
+        def typed(control):
+            return spots.number(control.value) or 0
+
+        def budget():
+            return state["bank"] * state["pct"] / 100
+
+        def derive_ante():
+            state["ante"] = spots.suggested_ante(state["bank"], state["base"], kind)
+            ante.value = show_number(state["ante"])
+
+        def refresh(source=None):
+            """Update every field except the one being typed in, and the text."""
+            cap = budget() / capital * 100 if capital > 0 else 0
+            if source is not cap_input:
+                cap_input.value = show_number(cap)
+            if source is not bank_input:
+                bank_input.value = show_number(state["pct"])
+            money = spots.usd(budget())
+            cap_label.value = f"= {money}"
+            bank_label.value = f"= {money}  ·  the plan: 10 to 15% of bank"
+            risk = spots.hand_risk(state["ante"], kind)
+            sized = (f"A full hand risks 5 x {spots.usd(state['ante'])} = "
+                     if kind == "holdem" else "A hand risks ")
+            ante_label.value = (
+                f"{sized}{spots.usd(risk)}"
+                + (f" · {risk / state['bank'] * 100:.1f}% of bank"
+                   if state["bank"] > 0 else ""))
+            edge = spots.house_edge({"game": kind, "paytable": state["table"]})
+            drain = edge * state["ante"] * state["hands"]
+            hands_label.value = (
+                f"{state['hands']} hands at this {rules['bet']} lose about "
+                f"{spots.usd(drain)} on average ({edge * 100:.2f}% edge); "
+                "the swings are far larger.")
+            suggestion.value = (
+                f"SUGGESTED: {rules['bet']} {spots.usd(spots.suggested_ante(state['bank'], state['base'], kind))}"
+                f"  ·  max loss {spots.STOP_LOSS_PCT:g}% of bank "
+                f"({spots.usd(state['bank'] * spots.STOP_LOSS_PCT / 100)})")
+            warning.value = "\n".join(
+                spots.bank_warnings(state["bank"], state["ante"], budget(), kind))
+            warning.visible = bool(warning.value)
+            bank_title.value = f"{spot['name']} | {spots.usd(state['bank'])}"
+
+        def use_suggested():
+            state["pct"] = spots.STOP_LOSS_PCT
+            derive_ante()
+            refresh()
+            self.show(draw)
+
+        def changed(source=None):
+            refresh(source)
+            self.page.update()
+
+        def on_bank(_):
+            state["bank"] = typed(bank_field)
+            derive_ante()
+            changed(bank_field)
+
+        def on_cap(_):
+            money = capital * typed(cap_input) / 100
+            state["pct"] = money / state["bank"] * 100 if state["bank"] > 0 else 0
+            changed(cap_input)
+
+        def on_pct(_):
+            state["pct"] = typed(bank_input)
+            changed(bank_input)
+
+        def on_ante(_):
+            state["ante"] = typed(ante)
+            changed(ante)
+
+        def pick_base(value):
+            state["base"] = value
+            derive_ante()
+            refresh()
+            self.show(draw)
+
+        def pick_table(name):
+            state["table"] = name
+            refresh()
+            self.show(draw)
+
+        def pick_hands(count):
+            state["hands"] = count
+            refresh()
+            self.show(draw)
+
+        bank_field = amount_field(show_number(state["bank"]), "white", on_bank)
+        cap_input = amount_field("", "#cd6155", on_cap)
+        bank_input = amount_field("", "#f1948a", on_pct)
+        ante = amount_field("", "#82e0aa", on_ante)
+        cap_label = text("", 11, DIM, width=406)
+        bank_label = text("", 11, DIM, width=406)
+        ante_label = text("", 11, DIM, width=406)
+        warning = text("", 12, RED, width=406)
+        hands_label = text("", 11, DIM, width=406)
+        suggestion = text("", 12, felt.TEXT, True, width=406)
+        bank_title = text("", 13, "#8ecbff", True)
+        derive_ante()
+        if spot.get("ante"):  # reopen with the Ante that was saved
+            state["ante"], ante.value = spot["ante"], show_number(spot["ante"])
+        refresh()
+
+        def open_lineup():
+            problems = [
+                (bank_field, state["bank"] > 0, "Enter an amount above 0"),
+                (bank_input, 0 < state["pct"], "Enter a max loss above 0"),
+                (ante, rules["min"] <= state["ante"] <= rules["max"],
+                 f"Table limits {rules['min']:g} to {rules['max']:g}"),
+            ]
+            for control, fine, message in problems:
+                control.error = None if fine else message
+            if not all(fine for _, fine, _ in problems):
+                return self.show(draw)
+            self.leave_hand()
+            fresh = spots.load()
+            target = spots.get(fresh, spot_id)
+            spots.apply_setup(target, state["bank"], state["base"],
+                              state["pct"], state["hands"], state["ante"],
+                              state["table"] if kind == "video" else None)
+            target["max_loss_cap"] = (budget() / capital * 100
+                                      if capital > 0 else cap_pct)
+            fresh["active"] = spot_id
+            spots.save(fresh)
+            self.set_ante(state["ante"])
+            self.show(None)
+
+        def title(value, color="white"):
+            return ft.Row([text(value, 15, color, True)], width=406)
+
+        def draw():
+            return [
+                ft.Row([button("CANCEL", lambda: self.show(self.spot_list()))],
+                       width=406),
+                text(f"INITIAL CAPITAL | {spots.usd(spot['capital'])}", 12, DIM, True),
+                text(f"CURRENT CAPITAL | {spots.usd(capital)}", 14, bold=True),
+                bank_title,
+                title("BANK"), bank_field,
+                title("BASE CHIP"),
+                ft.Row([text("Smallest chip denomination for bets on this lineup.",
+                             11, DIM)], width=406),
+                felt.chip_row(state["base"], pick_base, rules["chips"]),
+                *([title("PAY TABLE")] + [
+                    button(f"{name}  ·  {rtp:g}% RTP", lambda n=name: pick_table(n),
+                           name == state["table"])
+                    for name, (rtp, _) in videopoker.TABLES.items()]
+                  if kind == "video" else []),
+                panel(suggestion, buttons(
+                    button("USE SUGGESTED", use_suggested))),
+                title("MAX LOSS % OF CAPITAL", RED), cap_label, cap_input,
+                title("MAX LOSS % OF BANK", RED), bank_label, bank_input,
+                title("PROGRESSION: HANDS"),
+                ft.Row([text(f"Hands planned for a session, at a flat {rules['bet']}.",
+                             11, DIM)], width=406),
+                ft.Row([
+                    ft.Container(width=100, content=ft.Checkbox(
+                        label=f"{n} hands", value=n == state["hands"],
+                        on_change=lambda _, n=n: pick_hands(n)))
+                    for n in spots.HAND_CHOICES
+                ], width=406, spacing=2),
+                hands_label,
+                title(rules["bet"].upper(), GREEN), ante_label, ante,
+                warning,
+                buttons(button("RESUME LINEUP" if resume else "OPEN LINEUP",
+                               open_lineup, True)),
             ]
 
         return draw
@@ -358,13 +598,17 @@ class Screens:
             table = [cells(["#", "DATE", "P/L", "BANK", "%"], widths, DIM, True)]
             for i, s in enumerate(sessions, 1):
                 c = color_of(s["profit"])
-                table.append(cells(
-                    [i, s["date"], spots.usd(s["profit"], True),
-                     spots.usd(s["bank_end"]), spots.pct(s["pct"])],
-                    widths, ["white", "white", c, "white", c]))
+                table.append(ft.Container(
+                    on_click=lambda _, i=i: self.show(self.session(spot_id, i)),
+                    content=cells(
+                        [i, s["date"], spots.usd(s["profit"], True),
+                         spots.usd(s["bank_end"]), spots.pct(s["pct"])],
+                        widths, ["white", "white", c, "white", c])))
             if not sessions:
                 table.append(text("No sessions saved yet: KICK OUT, then SAVE.",
                                   12, DIM))
+            else:
+                table.append(text("Tap a session to see its hands.", 11, DIM))
             current = spots.current_capital(spot, gamelog.read())
             total = current - spot["capital"]
             return [
@@ -387,6 +631,43 @@ class Screens:
                     button("BET REVIEW",
                            lambda: self.show(self.review(spot_id))),
                 ),
+            ]
+
+        return draw
+
+    def session(self, spot_id, number):
+        """One saved session: its figures and every hand in it."""
+        def draw():
+            spot = spots.get(spots.load(), spot_id)
+            saved = spots.history(spot)
+            entry = saved[number - 1]
+            by_id = {r["id"]: r for r in gamelog.read()}
+            hands = [by_id[h] for h in entry["hands"] if h in by_id]
+            stats = spots.hand_stats(hands)
+            color = color_of(entry["profit"])
+            recent = [
+                cells([h["time"][5:16], h["player"] or "-",
+                       (h["flop"] or h["note"].split(": ")[-1]
+                        if h["mode"] == "video" else
+                        f"{h['flop']} {h['turn']} {h['river']}".strip()) or "-",
+                       h["net"] or "?"], [82, 100, 130, 50])
+                for h in hands
+            ]
+            if not hands:
+                recent = [text("No hands were logged for this session "
+                               "(it was added by hand).", 12, DIM)]
+            return [
+                self.top(f"SESSION {number}", self.dashboard(spot_id)),
+                panel(
+                    text(f"{entry['date']}  ·  {spots.usd(entry['profit'], True)} "
+                         f"({spots.pct(entry['pct'])})", 16, color, True),
+                    text(f"Bank {spots.usd(entry['bank_start'])} to "
+                         f"{spots.usd(entry['bank_end'])}", 13),
+                    text(f"{len(hands)} hand{'' if len(hands) == 1 else 's'}  ·  W:{stats['wins']} "
+                         f"L:{stats['losses']} P:{stats['pushes']}", 12, DIM),
+                ),
+                panel(cells(["TIME", "DEALT", "RESULT", "NET"],
+                            [82, 100, 130, 50], DIM, True), *recent),
             ]
 
         return draw
@@ -552,9 +833,12 @@ class Screens:
             widths = [50, 70, 90, 70, 90]
             table = [cells(["BET", "FOLLOWED", "NET", "IGNORED", "NET"],
                            widths, DIM, True)]
+            video = spots.game_of(spot)["mode"] == "video"
             for r in spots.bet_review(hands):
+                if video and r["street"] != "flop":
+                    continue  # one decision a hand: which cards to hold
                 table.append(cells(
-                    [r["street"].title(), r["followed"],
+                    ["Hold" if video else r["street"].title(), r["followed"],
                      spots.usd(r["net_followed"], True), r["ignored"],
                      spots.usd(r["net_ignored"], True)], widths))
             recent = [

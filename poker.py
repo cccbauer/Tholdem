@@ -126,6 +126,34 @@ def hand_name(cards):
     return HAND_NAMES[score[0]]
 
 
+RANK_WORDS = ("2", "3", "4", "5", "6", "7", "8", "9", "10",
+              "Jack", "Queen", "King", "Ace")
+
+
+def describe(cards):
+    """The hand with its ranks, e.g. "Two pair, Kings and 4s"."""
+    score = evaluate(cards)
+    kind, high = score[0], RANK_WORDS[score[1]]
+    many = lambda r: RANK_WORDS[r] + "s"
+    if kind == 8:
+        return "Royal flush" if score[1] == 12 else f"Straight flush to the {high}"
+    if kind == 7:
+        return f"Four {many(score[1])}"
+    if kind == 6:
+        return f"Full house, {many(score[1])} over {many(score[2])}"
+    if kind == 5:
+        return f"Flush, {high} high"
+    if kind == 4:
+        return f"Straight to the {high}"
+    if kind == 3:
+        return f"Three {many(score[1])}"
+    if kind == 2:
+        return f"Two pair, {many(score[1])} and {many(score[2])}"
+    if kind == 1:
+        return f"Pair of {many(score[1])}"
+    return f"High card {high}"
+
+
 @dataclass(frozen=True)
 class Odds:
     win: float
@@ -180,6 +208,49 @@ def should_fold(hole):
     low, high = sorted(rank_of(c) for c in hole)
     suited = suit_of(hole[0]) == suit_of(hole[1])
     return not suited and low == 0 and 1 <= high <= 5
+
+
+# ── the playing plan's Turn and River rule ───────────────────────────
+
+def _improves(hole, board, at_least):
+    """Do your own cards make a hand of this category or better? A pair or
+    more that is already on the board does not count: the dealer has it too."""
+    mine = evaluate([*hole, *board])[0]
+    if len(board) >= 5:
+        theirs = evaluate(board)[0]
+    else:  # fewer than five cards: only pairs, trips and quads can show
+        counts = sorted((sum(rank_of(c) == r for c in board) for r in range(13)),
+                        reverse=True)
+        theirs = (7 if counts[0] == 4 else 3 if counts[0] == 3
+                  else 2 if counts[1] == 2 else 1 if counts[0] == 2 else 0)
+    return mine >= at_least and mine > theirs
+
+
+def made_hand(hole, board):
+    """A pair or better that uses your cards."""
+    return _improves(hole, board, 1)
+
+
+def draw_chance(hole, board):
+    """Chance of ending with your own straight or better by the river."""
+    rest = [c for c in DECK if c not in hole and c not in board]
+    runouts = list(combinations(rest, 5 - len(board)))
+    hits = sum(_improves(hole, [*board, *r], STRAIGHT) for r in runouts)
+    return hits / len(runouts)
+
+
+def plan_bet(hole, board):
+    """The plan after the flop (3 board cards) or the turn (4): bet a made
+    hand; after the flop also a draw better than even. Returns (bet, why)."""
+    if made_hand(hole, board):
+        return True, "You have a made hand (a pair or better with your cards)."
+    if len(board) == 3:
+        chance = draw_chance(hole, board)
+        if chance > 0.5:
+            return True, f"Your draw gets there {chance:.0%} of the time."
+        return False, (f"No made hand, and a straight or better arrives only "
+                       f"{chance:.0%} of the time.")
+    return False, "No made hand."
 
 
 @dataclass(frozen=True)

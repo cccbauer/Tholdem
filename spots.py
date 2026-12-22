@@ -6,14 +6,40 @@ every ended session plus the open one. No UI code here.
 """
 
 import json
+import math
 import os
 import random
 import uuid
 from datetime import datetime
 from pathlib import Path
 
+import poker
+
 PATH = Path(__file__).parent / "games" / "spots.json"
 DEFAULT_MAX_LOSS_PCT = 10.0
+# Table setup, as in Wheelsurfer: bank and max loss a new spot starts with.
+BANK_SHARE = 0.03
+DEFAULT_BASE_CHIP = 0.25
+# The playing plan. The progression is a flat Ante over a planned number of
+# hands; the stop loss, not the number of hands, limits the session.
+HAND_CHOICES = (20, 50, 100, 200)
+DEFAULT_HANDS = 100
+STOP_LOSS_PCT = 10.0  # of the bank (the plan allows 10 to 15)
+HAND_RISK = 0.03  # most of the bank one hand may lose
+MOVE_DOWN_HANDS = 24  # below this many full hands of bank, stop
+# The games a spot can be for. units: the most one hand can lose, in bets
+# (Hold'em: Ante 1 + Flop 2 + Turn 1 + River 1). edge: the casino's share of
+# the bet with perfect play; for video poker it depends on the pay table.
+GAMES = {
+    "holdem": {"label": "Hold'em Bonus", "mode": "table", "units": 5,
+               "bet": "Ante", "min": poker.MIN_ANTE, "max": poker.MAX_ANTE,
+               "chips": (0.25, 1, 5, 25, 100, 500, 1000), "edge": 0.0204},
+    "video": {"label": "Video Poker", "mode": "video", "units": 1,
+              "bet": "Bet", "min": 0.10, "max": 250,
+              "chips": (0.1, 0.25, 1, 5, 25, 100), "edge": None},
+}
+HOUSE_EDGE = GAMES["holdem"]["edge"]
+UNITS_PER_HAND = GAMES["holdem"]["units"]
 # Goal / max loss, from Wheelsurfer's wheelsurfer_goal.py
 FALLBACK_RATIO, MIN_RATIO, MAX_RATIO = 0.2, 0.2, 1.0
 
@@ -64,9 +90,23 @@ def get(data, spot_id):
     return next((s for s in data["spots"] if s["id"] == spot_id), None)
 
 
-def add_spot(data, name, capital, max_loss_pct=DEFAULT_MAX_LOSS_PCT):
+def game_of(spot):
+    return GAMES[spot.get("game", "holdem")]
+
+
+def house_edge(spot):
+    """The casino's share of each bet with perfect play."""
+    game = game_of(spot)
+    if game["edge"] is not None:
+        return game["edge"]
+    import videopoker  # not needed for Hold'em, and it loads numpy
+    return videopoker.house_edge(spot.get("paytable", videopoker.DEFAULT_TABLE))
+
+
+def add_spot(data, name, capital, max_loss_pct=DEFAULT_MAX_LOSS_PCT,
+             game="holdem"):
     spot = {
-        "id": new_id(), "name": name, "capital": capital,
+        "id": new_id(), "name": name, "capital": capital, "game": game,
         "max_loss_pct": max_loss_pct, "archived": False,
         # hands logged before there were spots belong to the first one
         "first": not data["spots"],
@@ -83,12 +123,64 @@ def delete_spot(data, spot_id):
         data["active"] = None
 
 
+# ── table setup ──────────────────────────────────────────────────────
+
+def suggested_ante(table_bank, base_chip, game="holdem"):
+    """The largest multiple of the base chip that keeps a full hand within
+    HAND_RISK of the bank, never below one chip or the table minimum."""
+    rules = GAMES[game]
+    most = max(table_bank, 0) * HAND_RISK / rules["units"]
+    ante = max(math.floor(round(most / base_chip, 8)), 1) * base_chip
+    return round(min(max(ante, rules["min"]), rules["max"]), 2)
+
+
+def hand_risk(ante, game="holdem"):
+    """What one hand loses with every bet placed."""
+    return round(ante * GAMES[game]["units"], 2)
+
+
+def bank_needed(ante, game="holdem"):
+    return round(hand_risk(ante, game) / HAND_RISK, 2)
+
+
+def bank_warnings(table_bank, ante, max_loss, game="holdem"):
+    """Where a setup breaks the plan."""
+    out = []
+    risk = hand_risk(ante, game)
+    if table_bank < risk * MOVE_DOWN_HANDS:
+        out.append(f"Bank below {usd(risk * MOVE_DOWN_HANDS)}: the plan says "
+                   f"move to a lower limit than {usd(ante)}, or stop.")
+    elif risk > table_bank * HAND_RISK + 1e-9:
+        out.append(f"A full hand risks {risk / table_bank * 100:.1f}% "
+                   f"of the bank; 3% needs {usd(bank_needed(ante, game))}.")
+    if max_loss < risk - 1e-9:
+        out.append(f"The max loss is under one full hand ({usd(risk)}): "
+                   "one lost hand can end the session.")
+    return out
+
+
+def bank(spot):
+    """Money on the table at the start of the open session. What is kept off
+    the table stays fixed, so the bank follows the sessions."""
+    return round(bank_before_session(spot) - spot.get("aside", 0), 2)
+
+
+def apply_setup(spot, table_bank, base_chip, max_loss_pct, hands, ante,
+                paytable=None):
+    spot.update(
+        aside=round(bank_before_session(spot) - table_bank, 2),
+        base_chip=base_chip, max_loss_pct=max_loss_pct, hands=hands, ante=ante,
+    )
+    if paytable:
+        spot["paytable"] = paytable
+
+
 # ── hands and sessions ───────────────────────────────────────────────
 
 def spot_hands(spot, rows):
     return [
         r for r in rows
-        if r["mode"] == "table"
+        if r["mode"] == game_of(spot)["mode"]
         and (r.get("spot") == spot["id"] or (spot["first"] and not r.get("spot")))
     ]
 
@@ -190,7 +282,7 @@ def goal(spot):
     else:
         e = eff / 100
         ratio = max(MIN_RATIO, min((1 - e) / e, MAX_RATIO))
-    limit = bank_before_session(spot) * spot["max_loss_pct"] / 100
+    limit = bank(spot) * spot["max_loss_pct"] / 100
     return round(max(limit, 0), 2), round(max(limit, 0) * ratio, 2)
 
 
